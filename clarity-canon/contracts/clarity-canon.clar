@@ -114,7 +114,7 @@
       license-fee: license-fee,
       royalty-percentage: royalty-percentage,
       payment-address: payment-address,
-      created-at: block-height,
+      created-at: stacks-block-height,
       total-deployments: u0,
       total-earnings: u0
     })
@@ -219,7 +219,7 @@
       deployer: tx-sender,
       deployed-address: deployed-address,
       fee-paid: (if (is-eq license-type LICENSE_ONE_TIME) license-fee u0),
-      deployed-at: block-height
+      deployed-at: stacks-block-height
     })
     
     ;; update contract stats
