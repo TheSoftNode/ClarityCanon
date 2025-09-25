@@ -36,6 +36,7 @@
 
 ;; data vars
 (define-data-var next-contract-id uint u1)
+(define-data-var next-deployment-id uint u1)
 (define-data-var registry-fee uint MIN_REGISTRATION_FEE)
 
 ;; data maps
@@ -185,6 +186,134 @@
   )
 )
 
+(define-public (deploy-from-canon 
+    (contract-id uint)
+    (deployed-address principal)
+  )
+  (let (
+    (contract-data (unwrap! (map-get? contracts contract-id) ERR_CONTRACT_NOT_FOUND))
+    (deployment-id (var-get next-deployment-id))
+    (license-fee (get license-fee contract-data))
+    (license-type (get license-type contract-data))
+    (payment-address (get payment-address contract-data))
+    (current-deployments (get total-deployments contract-data))
+    (current-earnings (get total-earnings contract-data))
+  )
+    ;; validate license and collect fee
+    (if (is-eq license-type LICENSE_FREE)
+      true
+      (if (is-eq license-type LICENSE_ONE_TIME)
+        (begin
+          (asserts! (> license-fee u0) ERR_INSUFFICIENT_FEE)
+          (try! (stx-transfer? license-fee tx-sender payment-address))
+          true
+        )
+        ;; for royalty licenses, no upfront fee but record deployment
+        true
+      )
+    )
+    
+    ;; record deployment
+    (map-set deployments deployment-id {
+      contract-id: contract-id,
+      deployer: tx-sender,
+      deployed-address: deployed-address,
+      fee-paid: (if (is-eq license-type LICENSE_ONE_TIME) license-fee u0),
+      deployed-at: block-height
+    })
+    
+    ;; update contract stats
+    (map-set contracts contract-id 
+      (merge contract-data {
+        total-deployments: (+ current-deployments u1),
+        total-earnings: (+ current-earnings (if (is-eq license-type LICENSE_ONE_TIME) license-fee u0))
+      })
+    )
+    
+    ;; update deployer count
+    (map-set deployment-count tx-sender 
+      (+ (default-to u0 (map-get? deployment-count tx-sender)) u1)
+    )
+    
+    ;; increment deployment ID
+    (var-set next-deployment-id (+ deployment-id u1))
+    
+    ;; emit event
+    (print {
+      event: "contract-deployed",
+      deployment-id: deployment-id,
+      contract-id: contract-id,
+      deployer: tx-sender,
+      deployed-address: deployed-address,
+      fee-paid: (if (is-eq license-type LICENSE_ONE_TIME) license-fee u0)
+    })
+    
+    (ok deployment-id)
+  )
+)
+
+(define-public (pay-royalty 
+    (contract-id uint) 
+    (amount uint)
+  )
+  (let (
+    (contract-data (unwrap! (map-get? contracts contract-id) ERR_CONTRACT_NOT_FOUND))
+    (license-type (get license-type contract-data))
+    (royalty-percentage (get royalty-percentage contract-data))
+    (payment-address (get payment-address contract-data))
+    (current-earnings (get total-earnings contract-data))
+  )
+    ;; only for royalty contracts
+    (asserts! (is-eq license-type LICENSE_ROYALTY) ERR_INVALID_LICENSE_TYPE)
+    (asserts! (> royalty-percentage u0) ERR_INVALID_ROYALTY_PERCENTAGE)
+    
+    ;; calculate royalty amount (basis points: 10000 = 100%)
+    (let (
+      (royalty-amount (/ (* amount royalty-percentage) u10000))
+    )
+      ;; transfer royalty
+      (try! (stx-transfer? royalty-amount tx-sender payment-address))
+      
+      ;; update earnings
+      (map-set contracts contract-id 
+        (merge contract-data {
+          total-earnings: (+ current-earnings royalty-amount)
+        })
+      )
+      
+      ;; emit event
+      (print {
+        event: "royalty-paid",
+        contract-id: contract-id,
+        payer: tx-sender,
+        amount: amount,
+        royalty-amount: royalty-amount
+      })
+      
+      (ok royalty-amount)
+    )
+  )
+)
+
+(define-public (withdraw-earnings (contract-id uint))
+  (let (
+    (contract-data (unwrap! (map-get? contracts contract-id) ERR_CONTRACT_NOT_FOUND))
+    (author (get author contract-data))
+  )
+    ;; only author can withdraw (this is a placeholder - in practice, 
+    ;; earnings are paid directly to payment-address)
+    (asserts! (is-eq tx-sender author) ERR_UNAUTHORIZED)
+    
+    (print {
+      event: "earnings-check",
+      contract-id: contract-id,
+      total-earnings: (get total-earnings contract-data)
+    })
+    
+    (ok (get total-earnings contract-data))
+  )
+)
+
 ;; read only functions
 
 (define-read-only (get-contract-details (contract-id uint))
@@ -216,6 +345,40 @@
 
 (define-read-only (get-deployment-count (deployer principal))
   (default-to u0 (map-get? deployment-count deployer))
+)
+
+(define-read-only (get-next-deployment-id)
+  (var-get next-deployment-id)
+)
+
+(define-read-only (calculate-royalty (contract-id uint) (amount uint))
+  (match (map-get? contracts contract-id)
+    contract-data 
+      (let (
+        (license-type (get license-type contract-data))
+        (royalty-percentage (get royalty-percentage contract-data))
+      )
+        (if (is-eq license-type LICENSE_ROYALTY)
+          (some (/ (* amount royalty-percentage) u10000))
+          none
+        )
+      )
+    none
+  )
+)
+
+(define-read-only (get-contract-stats (contract-id uint))
+  (match (map-get? contracts contract-id)
+    contract-data 
+      (some {
+        total-deployments: (get total-deployments contract-data),
+        total-earnings: (get total-earnings contract-data),
+        license-type: (get license-type contract-data),
+        license-fee: (get license-fee contract-data),
+        royalty-percentage: (get royalty-percentage contract-data)
+      })
+    none
+  )
 )
 
 ;; private functions
